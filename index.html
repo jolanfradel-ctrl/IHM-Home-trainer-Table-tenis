@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banc moteur — commande ESC</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+<style>
+  :root {
+    --panel: #d9dcd6;
+    --panel-2: #c9cdc5;
+    --ink: #1d1f1c;
+    --ink-soft: #565b54;
+    --track: #b4b9b0;
+    --throttle: #f2c230;
+    --stop: #c8331f;
+    --stop-ink: #ffffff;
+    --ok: #2f7d4f;
+    --off: #8a8f87;
+    --warn: #b06a00;
+    --readout-bg: #20231f;
+    --readout-ink: #f2c230;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --panel: #252825;
+      --panel-2: #2f332f;
+      --ink: #e8eae5;
+      --ink-soft: #a3a89f;
+      --track: #444a44;
+      --throttle: #f2c230;
+      --stop: #d9432e;
+      --stop-ink: #ffffff;
+      --ok: #4fbf7d;
+      --off: #6f746d;
+      --warn: #e0a040;
+      --readout-bg: #121412;
+      --readout-ink: #f2c230;
+      color-scheme: dark;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--panel);
+    color: var(--ink);
+    font-family: "Barlow", system-ui, sans-serif;
+    font-size: 16px;
+    line-height: 1.45;
+    min-height: 100vh;
+  }
+
+  .bench {
+    max-width: 880px;
+    margin: 0 auto;
+    padding: 28px 24px 40px;
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px 24px;
+    margin-bottom: 28px;
+  }
+  h1 {
+    font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+    font-weight: 700;
+    font-size: 2rem;
+    line-height: 1.1;
+    margin: 0;
+  }
+  .links { display: flex; gap: 18px; font-size: 0.95rem; }
+  .link { display: flex; align-items: center; gap: 8px; color: var(--ink-soft); }
+  .led {
+    width: 11px; height: 11px; border-radius: 50%;
+    background: var(--off);
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25);
+  }
+  .led.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .led.warn { background: var(--warn); }
+
+  .console {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    gap: 32px;
+    align-items: stretch;
+  }
+
+  /* --- Levier de gaz vertical --- */
+  .lever {
+    background: var(--panel-2);
+    border-radius: 14px;
+    padding: 22px 0 18px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .lever .tick { font-family: "Barlow Condensed", sans-serif; font-size: 0.95rem; color: var(--ink-soft); }
+  #throttle {
+    writing-mode: vertical-lr;
+    direction: rtl;
+    appearance: none;
+    -webkit-appearance: none;
+    width: 56px;
+    height: 340px;
+    background: transparent;
+    cursor: grab;
+    margin: 0;
+  }
+  #throttle:active { cursor: grabbing; }
+  #throttle::-webkit-slider-runnable-track {
+    width: 14px;
+    border-radius: 7px;
+    background: linear-gradient(to top, var(--throttle) var(--fill, 0%), var(--track) var(--fill, 0%));
+  }
+  #throttle::-moz-range-track {
+    width: 14px;
+    border-radius: 7px;
+    background: var(--track);
+  }
+  #throttle::-moz-range-progress {
+    width: 14px;
+    border-radius: 7px;
+    background: var(--throttle);
+  }
+  #throttle::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 56px; height: 26px;
+    margin-left: -21px;
+    border-radius: 6px;
+    background: var(--ink);
+    border: 3px solid var(--panel-2);
+  }
+  #throttle::-moz-range-thumb {
+    width: 50px; height: 20px;
+    border-radius: 6px;
+    background: var(--ink);
+    border: 3px solid var(--panel-2);
+  }
+  #throttle:focus-visible { outline: 3px solid var(--throttle); outline-offset: 6px; border-radius: 8px; }
+
+  /* --- Afficheur et commandes --- */
+  .side { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+
+  .readout {
+    background: var(--readout-bg);
+    color: var(--readout-ink);
+    border-radius: 14px;
+    padding: 20px 24px 18px;
+  }
+  .readout .big {
+    font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+    font-weight: 700;
+    font-size: clamp(3.6rem, 11vw, 5.6rem);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .readout .big small { font-size: 0.4em; font-weight: 500; margin-left: 6px; }
+  .readout .sub {
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px 18px;
+    margin-top: 10px; font-size: 0.95rem; color: #c9c3a4;
+  }
+  .readout .pending { color: #ffffff; }
+
+  #stop {
+    font-family: "Barlow Condensed", "Arial Narrow", sans-serif;
+    font-weight: 700;
+    font-size: 1.9rem;
+    letter-spacing: 0.02em;
+    padding: 18px;
+    border: none;
+    border-radius: 14px;
+    background: var(--stop);
+    color: var(--stop-ink);
+    cursor: pointer;
+    box-shadow: 0 5px 0 rgba(0,0,0,0.3);
+    transition: transform 0.06s, box-shadow 0.06s;
+  }
+  #stop:active { transform: translateY(4px); box-shadow: 0 1px 0 rgba(0,0,0,0.3); }
+  #stop:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  .hint { font-size: 0.88rem; color: var(--ink-soft); margin: -10px 0 0; }
+
+  .settings {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px 20px;
+    align-items: end;
+  }
+  .settings label { display: block; font-size: 0.9rem; color: var(--ink-soft); margin-bottom: 4px; }
+  .settings input[type=number] {
+    width: 100%;
+    padding: 8px 10px;
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    background: var(--panel);
+    border: 2px solid var(--track);
+    border-radius: 8px;
+  }
+  .settings input[type=number]:focus-visible { outline: none; border-color: var(--throttle); }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 0.95rem; padding-bottom: 8px; }
+  .check input { width: 18px; height: 18px; accent-color: var(--throttle); }
+
+  .log h2 {
+    font-family: "Barlow Condensed", sans-serif;
+    font-weight: 500; font-size: 1.1rem; margin: 0 0 6px;
+  }
+  .log ol {
+    list-style: none; margin: 0; padding: 0;
+    font-size: 0.9rem; font-variant-numeric: tabular-nums;
+    max-height: 168px; overflow-y: auto;
+  }
+  .log li { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--track); }
+  .log li:last-child { border-bottom: none; }
+  .log li .t { color: var(--ink-soft); }
+  .log .empty { color: var(--ink-soft); font-style: italic; border: none; }
+  .log li.err { color: var(--stop); }
+
+  @media (max-width: 620px) {
+    .bench { padding: 20px 16px 32px; }
+    .console { grid-template-columns: 1fr; gap: 22px; }
+    .lever { flex-direction: row; padding: 10px 18px; }
+    #throttle { writing-mode: horizontal-tb; direction: ltr; width: 100%; height: 56px; }
+    #throttle::-webkit-slider-runnable-track {
+      height: 14px; width: auto;
+      background: linear-gradient(to right, var(--throttle) var(--fill, 0%), var(--track) var(--fill, 0%));
+    }
+    #throttle::-moz-range-track, #throttle::-moz-range-progress { height: 14px; width: auto; }
+    #throttle::-webkit-slider-thumb { width: 26px; height: 50px; margin-left: 0; margin-top: -18px; }
+    #throttle::-moz-range-thumb { width: 20px; height: 44px; }
+    .lever .tick.top { order: 3; }
+    .settings { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #stop { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main class="bench">
+  <header>
+    <h1>Banc moteur</h1>
+    <div class="links">
+      <span class="link"><span class="led" id="led-broker"></span><span id="txt-broker">Broker : connexion…</span></span>
+      <span class="link"><span class="led" id="led-esp"></span><span id="txt-esp">ESP32 : pas de nouvelles</span></span>
+    </div>
+  </header>
+
+  <section class="console">
+    <div class="lever">
+      <span class="tick top" id="tick-max">1300</span>
+      <input type="range" id="throttle" min="1000" max="1300" step="5" value="1000" aria-label="Gaz moteur en microsecondes">
+      <span class="tick">1000</span>
+    </div>
+
+    <div class="side">
+      <div class="readout" aria-live="polite">
+        <div class="big"><span id="val-us">1000</span><small>µs</small></div>
+        <div class="sub">
+          <span id="val-pct">0 % de gaz</span>
+          <span id="val-sent">Dernier envoi : —</span>
+        </div>
+      </div>
+
+      <button id="stop" type="button">Arrêter le moteur</button>
+      <p class="hint">Espace ou Échap arrête aussi le moteur.</p>
+
+      <div class="settings">
+        <div>
+          <label for="limit">Gaz max autorisé (µs)</label>
+          <input type="number" id="limit" min="1000" max="2000" step="10" value="1300">
+        </div>
+        <label class="check"><input type="checkbox" id="live"> Envoyer pendant le glissement</label>
+      </div>
+
+      <div class="log">
+        <h2>Commandes envoyées</h2>
+        <ol id="log"><li class="empty">Aucune commande pour l’instant.</li></ol>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  // ── CONFIG MQTT (reprise de l'ancien site) ──
+  var brokerUrl   = "21f2976a53f440f5b67745ca8e8a14b9.s1.eu.hivemq.cloud";
+  var mqttUser    = "esp32";
+  var mqttPass    = "Esp32_Gps";
+  var topicEsc    = "esp32/esc1";
+  var topicStatus = "esp32/status";
+
+  var US_MIN = 1000;
+  var LIVE_INTERVAL_MS = 400;   // en mode direct : au plus un envoi toutes les 400 ms
+  var ESP_TIMEOUT_MS   = 3500;  // l'ESP publie "alive" chaque seconde
+
+  var slider  = document.getElementById('throttle');
+  var limitIn = document.getElementById('limit');
+  var liveCb  = document.getElementById('live');
+
+  var connected = false;
+  var lastSent = null;
+  var lastLiveSend = 0;
+  var liveTimer = null;
+  var espLastSeen = 0;
+
+  // ── Affichage ──
+  function refreshDisplay() {
+    var us = parseInt(slider.value, 10);
+    var pct = Math.round((us - US_MIN) / 10);
+    document.getElementById('val-us').textContent = us;
+    document.getElementById('val-pct').textContent = pct + ' % de gaz';
+    var fill = (us - US_MIN) / (slider.max - US_MIN) * 100;
+    slider.style.setProperty('--fill', fill + '%');
+    var sentEl = document.getElementById('val-sent');
+    sentEl.classList.toggle('pending', lastSent !== us);
+  }
+
+  function addLog(text, isErr) {
+    var ol = document.getElementById('log');
+    var empty = ol.querySelector('.empty');
+    if (empty) empty.remove();
+    var li = document.createElement('li');
+    if (isErr) li.className = 'err';
+    var t = new Date().toLocaleTimeString();
+    li.innerHTML = '<span></span><span class="t"></span>';
+    li.children[0].textContent = text;
+    li.children[1].textContent = t;
+    ol.prepend(li);
+    while (ol.children.length > 20) ol.lastChild.remove();
+  }
+
+  // ── Envoi MQTT ──
+  function sendUs(us) {
+    if (!connected) {
+      addLog('Non envoyé (broker déconnecté) : ' + us + ' µs', true);
+      return false;
+    }
+    try {
+      var msg = new Paho.MQTT.Message(String(us));
+      msg.destinationName = topicEsc;
+      msg.qos = 0;
+      msg.retained = false;   // jamais de consigne retenue : l'ESP ne doit pas la recevoir au reboot
+      client.send(msg);
+      lastSent = us;
+      document.getElementById('val-sent').textContent = 'Dernier envoi : ' + us + ' µs';
+      addLog(us + ' µs');
+      refreshDisplay();
+      return true;
+    } catch (e) {
+      addLog('Erreur d’envoi : ' + e.message, true);
+      return false;
+    }
+  }
+
+  function stopMotor() {
+    clearTimeout(liveTimer);
+    slider.value = US_MIN;
+    refreshDisplay();
+    sendUs(US_MIN);
+  }
+
+  // ── Slider ──
+  slider.addEventListener('input', function () {
+    refreshDisplay();
+    if (!liveCb.checked) return;
+    var now = Date.now();
+    var wait = LIVE_INTERVAL_MS - (now - lastLiveSend);
+    clearTimeout(liveTimer);
+    if (wait <= 0) {
+      lastLiveSend = now;
+      sendUs(parseInt(slider.value, 10));
+    } else {
+      liveTimer = setTimeout(function () {
+        lastLiveSend = Date.now();
+        sendUs(parseInt(slider.value, 10));
+      }, wait);
+    }
+  });
+
+  slider.addEventListener('change', function () {
+    clearTimeout(liveTimer);
+    var us = parseInt(slider.value, 10);
+    if (us !== lastSent) sendUs(us);
+  });
+
+  // ── Limite ──
+  limitIn.addEventListener('change', function () {
+    var lim = parseInt(limitIn.value, 10);
+    if (isNaN(lim)) lim = 1300;
+    lim = Math.max(1050, Math.min(2000, lim));
+    limitIn.value = lim;
+    slider.max = lim;
+    document.getElementById('tick-max').textContent = lim;
+    if (parseInt(slider.value, 10) > lim) {
+      slider.value = lim;
+      sendUs(lim);
+    }
+    refreshDisplay();
+  });
+
+  // ── Arrêt ──
+  document.getElementById('stop').addEventListener('click', stopMotor);
+  document.addEventListener('keydown', function (e) {
+    if (e.target === limitIn) return;
+    if (e.key === 'Escape' || e.key === ' ') {
+      e.preventDefault();
+      stopMotor();
+    }
+  });
+  window.addEventListener('beforeunload', function () {
+    if (connected && lastSent !== null && lastSent > US_MIN) {
+      try { sendUs(US_MIN); } catch (e) {}
+    }
+  });
+
+  // ── Connexion MQTT ──
+  var client = new Paho.MQTT.Client(
+    "wss://" + brokerUrl + ":8884/mqtt",
+    "WebMoteur_" + Math.floor(Math.random() * 99999)
+  );
+
+  function setBroker(state, text) {
+    var led = document.getElementById('led-broker');
+    led.className = 'led' + (state === 'on' ? ' on' : state === 'warn' ? ' warn' : '');
+    document.getElementById('txt-broker').textContent = 'Broker : ' + text;
+  }
+
+  client.onConnectionLost = function () {
+    connected = false;
+    setBroker('warn', 'perdu, reconnexion…');
+    setTimeout(connectMqtt, 3000);
+  };
+
+  client.onMessageArrived = function (msg) {
+    if (msg.destinationName === topicStatus) espLastSeen = Date.now();
+  };
+
+  function connectMqtt() {
+    client.connect({
+      userName: mqttUser,
+      password: mqttPass,
+      useSSL: true,
+      keepAliveInterval: 30,
+      onSuccess: function () {
+        connected = true;
+        setBroker('on', 'connecté');
+        client.subscribe(topicStatus);
+      },
+      onFailure: function (e) {
+        connected = false;
+        setBroker('warn', 'échec (' + e.errorMessage + ')');
+        setTimeout(connectMqtt, 4000);
+      }
+    });
+  }
+
+  setInterval(function () {
+    var led = document.getElementById('led-esp');
+    var txt = document.getElementById('txt-esp');
+    if (espLastSeen && Date.now() - espLastSeen < ESP_TIMEOUT_MS) {
+      led.className = 'led on';
+      txt.textContent = 'ESP32 : en ligne';
+    } else {
+      led.className = 'led' + (espLastSeen ? ' warn' : '');
+      txt.textContent = espLastSeen ? 'ESP32 : plus de nouvelles' : 'ESP32 : pas de nouvelles';
+    }
+  }, 1000);
+
+  refreshDisplay();
+  connectMqtt();
+</script>
+</body>
+</html>
