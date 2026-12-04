@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ping-Pong Launcher – IHM</title>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5/dist/mqtt.min.js"></script>
+<style>
+:root{--bg:#0f1318;--card:#181e26;--line:#2a3340;--tx:#e6ebf2;--mut:#8b97a8;--ac:#ff8a3d;--ok:#3ecf8e;--ko:#ef5350}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 system-ui,sans-serif}
+header{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:12px 16px;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:17px;margin:0;flex:1;min-width:150px}
+.pill{padding:3px 10px;border-radius:99px;font-size:12px;background:#2a3340;color:var(--mut)}
+.pill.ok{background:#12372a;color:var(--ok)}.pill.ko{background:#3a1b1b;color:var(--ko)}
+main{max-width:980px;margin:0 auto;padding:16px;display:grid;gap:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+h2{margin:0 0 12px;font-size:15px;color:var(--ac);text-transform:uppercase;letter-spacing:.05em}
+label{display:block;font-size:12px;color:var(--mut);margin:8px 0 3px}
+input,button,select{font:inherit;color:var(--tx);background:#0f1318;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+input[type=range]{width:100%;padding:0}
+button{cursor:pointer;background:#232c38}
+button:hover{border-color:var(--ac)}
+button.pri{background:var(--ac);color:#111;border-color:var(--ac);font-weight:600}
+button.stop{background:var(--ko);border-color:var(--ko);color:#fff;font-weight:700}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.box{border:1px solid var(--line);border-radius:10px;padding:12px}
+.box b{font-size:13px}.box code{color:var(--mut);font-size:12px}
+.val{font-variant-numeric:tabular-nums;color:var(--ac);font-weight:600}
+svg{width:100%;height:auto;display:block}
+.zone{fill:rgba(255,138,61,.12);stroke:#ffb98a;stroke-width:2;cursor:pointer;transition:.15s}
+.zone:hover{fill:rgba(255,138,61,.4)}
+.zone.sel{fill:rgba(62,207,142,.45)}
+.zt{fill:#fff;font-size:22px;text-anchor:middle;pointer-events:none;font-weight:700}
+.zs{fill:#fff;font-size:13px;text-anchor:middle;pointer-events:none;opacity:.85}
+#log{background:#0b0e12;border-radius:8px;padding:8px;height:160px;overflow:auto;font:12px/1.5 ui-monospace,monospace;color:var(--mut)}
+#log .tx{color:var(--ac)}#log .rx{color:var(--ok)}
+dialog{background:var(--card);color:var(--tx);border:1px solid var(--ac);border-radius:14px;padding:20px;width:min(380px,92vw)}
+dialog::backdrop{background:rgba(0,0,0,.65)}
+small{color:var(--mut)}
+table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:3px 4px;text-align:left}
+td input{width:100%}
+</style>
+</head>
+<body>
+<header>
+  <h1>🏓 Ping-Pong Launcher</h1>
+  <span id="pMqtt" class="pill ko">MQTT : déconnecté</span>
+  <span id="pEsp" class="pill ko">ESP32 : hors ligne</span>
+  <button class="stop" id="btnStop">⛔ STOP</button>
+</header>
+
+<main>
+<!-- Connexion -->
+<section>
+  <h2>Connexion broker</h2>
+  <div class="row">
+    <div><label>Hôte (HiveMQ Cloud)</label><input id="host" placeholder="xxxx.s1.eu.hivemq.cloud" size="30"></div>
+    <div><label>Port WebSocket TLS</label><input id="port" value="8884" size="6"></div>
+    <div><label>Utilisateur</label><input id="user" size="16" autocomplete="username"></div>
+    <div><label>Mot de passe</label><input id="pass" type="password" size="16" autocomplete="current-password"></div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button class="pri" id="btnConn">Connecter</button>
+    <button id="btnDisc">Déconnecter</button>
+    <label style="display:inline;margin:0"><input type="checkbox" id="remember"> mémoriser dans ce navigateur</label>
+  </div>
+  <small>Le site est public : aucun identifiant n'est stocké dans le code. Utilise un compte MQTT dédié à l'IHM.</small>
+</section>
+
+<!-- Mode auto -->
+<section>
+  <h2>Mode auto – cible sur la table</h2>
+  <small>Clique sur une zone, puis règle la vitesse et l'effet.</small>
+  <svg id="table" viewBox="0 0 400 560" xmlns="http://www.w3.org/2000/svg" style="max-width:420px;margin:10px auto 0">
+    <rect x="10" y="10" width="380" height="540" rx="8" fill="#0d4f8b" stroke="#e8eef5" stroke-width="4"/>
+    <rect x="10" y="10" width="380" height="540" rx="8" fill="none" stroke="#e8eef5" stroke-width="4"/>
+    <line x1="200" y1="10" x2="200" y2="550" stroke="#e8eef5" stroke-width="2" opacity=".6"/>
+    <line x1="4" y1="280" x2="396" y2="280" stroke="#ddd" stroke-width="5"/>
+    <text x="200" y="272" fill="#ddd" font-size="12" text-anchor="middle">FILET</text>
+    <g id="zones"></g>
+    <text x="200" y="545" fill="#e8eef5" font-size="12" text-anchor="middle" opacity=".7">▲ lanceur (côté ESP32)</text>
+  </svg>
+</section>
+
+<!-- Manuel -->
+<section>
+  <h2>Contrôle manuel (topics)</h2>
+  <div class="grid">
+    <div class="box"><b>ESC 1</b> <code>esp32/esc1</code>
+      <input type="range" id="esc1" min="1000" max="2000" step="10" value="1000">
+      <div class="row"><span class="val" id="esc1v">1000</span> µs <button data-send="esc1">Envoyer</button> <button data-zero="esc1">0</button></div></div>
+    <div class="box"><b>ESC 2</b> <code>esp32/esc2</code>
+      <input type="range" id="esc2" min="1000" max="2000" step="10" value="1000">
+      <div class="row"><span class="val" id="esc2v">1000</span> µs <button data-send="esc2">Envoyer</button> <button data-zero="esc2">0</button></div></div>
+    <div class="box"><b>Stepper 1</b> <code>esp32/step1</code>
+      <label>Pas (aller puis retour)</label>
+      <div class="row"><input type="number" id="step1" value="0" step="10" style="width:110px"> <button data-send="step1">Envoyer</button></div></div>
+    <div class="box"><b>Stepper 2</b> <code>esp32/step2</code>
+      <label>Pas (aller puis retour)</label>
+      <div class="row"><input type="number" id="step2" value="0" step="10" style="width:110px"> <button data-send="step2">Envoyer</button></div></div>
+    <div class="box"><b>Commande</b> <code>esp32/cmd</code>
+      <label>Texte libre</label>
+      <div class="row"><input id="cmd" style="flex:1;min-width:0"> <button data-send="cmd">Envoyer</button></div></div>
+    <div class="box"><b>Mise à jour OTA</b> <code>esp32/ota</code>
+      <label>URL du firmware (.bin)</label>
+      <div class="row"><input id="ota" style="flex:1;min-width:0" placeholder="https://…/firmware.bin"> <button id="btnOta">Lancer</button></div></div>
+  </div>
+</section>
+
+<!-- Calibration -->
+<section>
+  <h2>Calibration du mode auto</h2>
+  <div class="row">
+    <div><label>Vitesse min (m/s)</label><input type="number" id="vmin" value="4" style="width:90px"></div>
+    <div><label>Vitesse max (m/s)</label><input type="number" id="vmax" value="15" style="width:90px"></div>
+    <div><label>ESC à vmin (µs)</label><input type="number" id="emin" value="1100" style="width:90px"></div>
+    <div><label>ESC à vmax (µs)</label><input type="number" id="emax" value="1900" style="width:90px"></div>
+    <div><label>Écart d'effet max (µs)</label><input type="number" id="espin" value="150" style="width:90px"></div>
+  </div>
+  <label>Pas des steppers par zone (0 = pas de mouvement)</label>
+  <table id="ztable"><tr><th>Zone</th><th>Stepper 1</th><th>Stepper 2</th></tr></table>
+  <small>⚠ Valeurs non calibrées : à mesurer sur le banc. Le firmware fait « aller puis retour » du nombre de pas demandé.</small>
+  <div style="margin-top:8px"><button id="btnSave">Enregistrer</button></div>
+</section>
+
+<section>
+  <h2>Journal</h2>
+  <div id="log"></div>
+</section>
+</main>
+
+<dialog id="dlg">
+  <h3 style="margin:0 0 4px">Zone <span id="dz"></span></h3>
+  <label>Vitesse : <span class="val" id="dvv"></span> m/s</label>
+  <input type="range" id="dv" min="4" max="15" step="0.5" value="8">
+  <label>Effet : <span class="val" id="dsv"></span> <small>(− backspin · + topspin)</small></label>
+  <input type="range" id="ds" min="-100" max="100" step="5" value="0">
+  <p><small>ESC1 = <b id="p1"></b> µs · ESC2 = <b id="p2"></b> µs<br>Steps = <b id="p3"></b></small></p>
+  <div class="row" style="justify-content:flex-end">
+    <button id="dno">Annuler</button><button class="pri" id="dgo">Lancer</button>
+  </div>
+</dialog>
+
+<script>
+/* ===== Topics (repris de src/config.h) ===== */
+const T = {
+  ota:'esp32/ota', cmd:'esp32/cmd',
+  esc1:'esp32/esc1', esc2:'esp32/esc2',
+  step1:'esp32/step1', step2:'esp32/step2',
+  status:'esp32/status'
+};
+const $ = id => document.getElementById(id);
+let client = null, lastAlive = 0;
+
+/* ===== Journal ===== */
+function log(cls, msg){
+  const d = document.createElement('div'); d.className = cls;
+  d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  const L = $('log'); L.appendChild(d); L.scrollTop = L.scrollHeight;
+  while (L.children.length > 200) L.removeChild(L.firstChild);
+}
+
+/* ===== MQTT ===== */
+function setMqtt(ok, txt){ const p=$('pMqtt'); p.className='pill '+(ok?'ok':'ko'); p.textContent='MQTT : '+txt; }
+function connect(){
+  if (client) client.end(true);
+  const host=$('host').value.trim(), port=$('port').value.trim();
+  if(!host){ alert('Renseigne l’hôte du broker'); return; }
+  if($('remember').checked) localStorage.setItem('conn', JSON.stringify({host,port,user:$('user').value,pass:$('pass').value}));
+  else localStorage.removeItem('conn');
+  setMqtt(false,'connexion…');
+  client = mqtt.connect(`wss://${host}:${port}/mqtt`, {
+    username:$('user').value, password:$('pass').value,
+    clientId:'web_'+Math.random().toString(16).slice(2,8), reconnectPeriod:3000, connectTimeout:8000
+  });
+  client.on('connect', ()=>{ setMqtt(true,'connecté'); client.subscribe(T.status); log('rx','Connecté au broker'); });
+  client.on('reconnect', ()=>setMqtt(false,'reconnexion…'));
+  client.on('close', ()=>setMqtt(false,'déconnecté'));
+  client.on('error', e=>log('', 'Erreur : '+e.message));
+  client.on('message', (t,m)=>{
+    if(t===T.status){ lastAlive=Date.now(); }
+    else log('rx', t+' ← '+m.toString());
+  });
+}
+function pub(topic, payload){
+  if(!client || !client.connected){ log('', 'Non connecté : '+topic+' ignoré'); return false; }
+  client.publish(topic, String(payload));
+  log('tx', topic+' → '+payload);
+  return true;
+}
+setInterval(()=>{ // l'ESP32 publie "alive" chaque seconde
+  const on = Date.now()-lastAlive < 3500;
+  const p=$('pEsp'); p.className='pill '+(on?'ok':'ko'); p.textContent='ESP32 : '+(on?'en ligne':'hors ligne');
+}, 500);
+
+/* ===== STOP ===== */
+function stopAll(){ pub(T.esc1,1000); pub(T.esc2,1000); $('esc1').value=$('esc2').value=1000; $('esc1v').textContent=$('esc2v').textContent=1000; }
+$('btnStop').onclick = stopAll;
+document.addEventListener('keydown', e=>{ if(e.key==='Escape' && !$('dlg').open) stopAll(); });
+
+/* ===== Manuel ===== */
+['esc1','esc2'].forEach(k=> $(k).oninput = ()=> $(k+'v').textContent = $(k).value);
+document.querySelectorAll('[data-send]').forEach(b=> b.onclick = ()=>{ const k=b.dataset.send; pub(T[k], $(k).value); });
+document.querySelectorAll('[data-zero]').forEach(b=> b.onclick = ()=>{ const k=b.dataset.zero; $(k).value=1000; $(k+'v').textContent=1000; pub(T[k],1000); });
+$('btnOta').onclick = ()=>{
+  const u=$('ota').value.trim(); if(!u) return;
+  if(confirm('Lancer la mise à jour OTA ?\nLes moteurs seront arrêtés.\n'+u)) pub(T.ota,u);
+};
+$('btnConn').onclick = connect;
+$('btnDisc').onclick = ()=>{ if(client) client.end(); };
+
+/* ===== Calibration ===== */
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const ZN = ['1','2','3','4','5','6','7','8','9'];
+let zsteps = ZN.map(()=>({s1:0,s2:0}));
+function loadCal(){
+  try{ const c=JSON.parse(localStorage.getItem('cal')||'null'); if(c){
+    ['vmin','vmax','emin','emax','espin'].forEach(k=>{ if(c[k]!=null) $(k).value=c[k]; });
+    if(c.zsteps) zsteps=c.zsteps; } }catch(e){}
+  const t=$('ztable');
+  ZN.forEach((n,i)=>{
+    const r=t.insertRow();
+    r.innerHTML=`<td>${n}</td><td><input type="number" data-z="${i}" data-k="s1" value="${zsteps[i].s1}"></td><td><input type="number" data-z="${i}" data-k="s2" value="${zsteps[i].s2}"></td>`;
+  });
+  t.querySelectorAll('input').forEach(inp=> inp.onchange=()=>{ zsteps[inp.dataset.z][inp.dataset.k]=parseInt(inp.value)||0; });
+  try{ const c=JSON.parse(localStorage.getItem('conn')||'null'); if(c){ $('host').value=c.host; $('port').value=c.port; $('user').value=c.user; $('pass').value=c.pass; $('remember').checked=true; } }catch(e){}
+}
+$('btnSave').onclick = ()=>{
+  const c={zsteps}; ['vmin','vmax','emin','emax','espin'].forEach(k=>c[k]=$(k).value);
+  localStorage.setItem('cal',JSON.stringify(c)); log('', 'Calibration enregistrée');
+};
+
+/* ===== Mode auto : table + zones ===== */
+// grille 3x3 sur la moitié cible (haut de l'image, côté opposé au lanceur… ajuste si besoin)
+const zg=$('zones'); let curZone=0;
+for(let r=0;r<3;r++) for(let c=0;c<3;c++){
+  const i=r*3+c, x=24+c*117.3, y=24+r*85, w=111, h=80;
+  const g=document.createElementNS('http://www.w3.org/2000/svg','g');
+  g.innerHTML=`<rect class="zone" data-i="${i}" x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/>
+  <text class="zt" x="${x+w/2}" y="${y+h/2+2}">${i+1}</text><text class="zs" id="zs${i}" x="${x+w/2}" y="${y+h/2+22}"></text>`;
+  zg.appendChild(g);
+}
+function calc(){
+  const v=+$('dv').value, s=+$('ds').value;
+  const vmin=+$('vmin').value, vmax=+$('vmax').value, emin=+$('emin').value, emax=+$('emax').value, sp=+$('espin').value;
+  const base = emin + (v-vmin)/(vmax-vmin)*(emax-emin);
+  const d = s/100*sp;
+  const e1 = Math.round(clamp(base+d,1000,2000)), e2 = Math.round(clamp(base-d,1000,2000));
+  return {e1,e2,v,s};
+}
+function refresh(){
+  const c=calc(), z=zsteps[curZone];
+  $('dvv').textContent=c.v; $('dsv').textContent=c.s+' %';
+  $('p1').textContent=c.e1; $('p2').textContent=c.e2; $('p3').textContent=z.s1+' / '+z.s2;
+}
+$('dv').oninput=$('ds').oninput=refresh;
+zg.addEventListener('click',e=>{
+  const r=e.target.closest('.zone'); if(!r) return;
+  curZone=+r.dataset.i; $('dz').textContent=curZone+1; refresh(); $('dlg').showModal();
+});
+$('dno').onclick=()=>$('dlg').close();
+$('dgo').onclick=()=>{
+  const c=calc(), z=zsteps[curZone];
+  if(z.s1) pub(T.step1,z.s1);
+  if(z.s2) pub(T.step2,z.s2);
+  pub(T.esc1,c.e1); pub(T.esc2,c.e2);
+  document.querySelectorAll('.zone').forEach(n=>n.classList.remove('sel'));
+  document.querySelector(`.zone[data-i="${curZone}"]`).classList.add('sel');
+  $('zs'+curZone).textContent=`${c.v} m/s · ${c.s>0?'+':''}${c.s}%`;
+  $('dlg').close();
+};
+loadCal();
+</script>
+</body>
+</html>
